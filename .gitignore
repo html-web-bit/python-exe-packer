@@ -1,0 +1,16 @@
+# 虚拟环境与构建产物
+venv/
+build_tool/
+dist/
+_build_tmp/
+_icon_cache/
+__pycache__/
+*.pyc
+*.spec
+
+# 本机偏好与成品 EXE（用构建命令重新生成）
+packer_config.json
+Python打包EXE工具.exe
+
+# 临时/复现目录
+repro/
