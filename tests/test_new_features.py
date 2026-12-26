@@ -167,7 +167,7 @@ class TestI18nAndRunMode(unittest.TestCase):
             app = exe_packer.PackerApp(root)
             app.lang = "en"
             self.assertEqual(app.tr("build"), "Start building")
-            self.assertIn("3", app.tr("icon_selected", n=3, mode="x"))
+            self.assertIn("2/3", app.tr("batch_summary", ok=2, n=3))
             self.assertEqual(app.tr("不存在的键"), "不存在的键")
         finally:
             root.destroy()
@@ -214,6 +214,54 @@ class TestI18nAndRunMode(unittest.TestCase):
             self.assertNotIn("--windowed", cmd)
             cmd = core.build_command(s, windowed=True)
             self.assertIn("--windowed", cmd)
+
+
+class TestBatchAndSingleIcon(unittest.TestCase):
+    def test_parse_scripts(self):
+        self.assertEqual(exe_packer.parse_scripts(" a.py ; b.py ;"), ["a.py", "b.py"])
+        self.assertEqual(exe_packer.parse_scripts("  "), [])
+
+    def test_browse_script_multi_join(self):
+        import tkinter as tk
+        from tkinter import filedialog
+        root = tk.Tk()
+        root.withdraw()
+        old = filedialog.askopenfilenames
+        filedialog.askopenfilenames = lambda **kw: ("C:/x/a.py", "C:/x/b.py")
+        try:
+            app = exe_packer.PackerApp(root)
+            app.browse_script()
+            self.assertEqual(app.script_var.get(), "C:/x/a.py; C:/x/b.py")
+        finally:
+            filedialog.askopenfilenames = old
+            root.destroy()
+
+    def test_icon_single_only(self):
+        import tkinter as tk
+        from tkinter import filedialog
+        root = tk.Tk()
+        root.withdraw()
+        old = filedialog.askopenfilename
+        filedialog.askopenfilename = lambda **kw: "C:/x/i.png"
+        try:
+            app = exe_packer.PackerApp(root)
+            self.assertTrue(app.choose_images())
+            self.assertEqual(len(app.selected_images), 1)
+            self.assertEqual(app.icon_list.size(), 1)
+        finally:
+            filedialog.askopenfilename = old
+            root.destroy()
+
+    def test_onefile_and_merge_controls_removed(self):
+        import tkinter as tk
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            app = exe_packer.PackerApp(root)
+            self.assertFalse(hasattr(app, "onefile_var"))
+            self.assertFalse(hasattr(app, "merge_var"))
+        finally:
+            root.destroy()
 
 
 if __name__ == "__main__":
