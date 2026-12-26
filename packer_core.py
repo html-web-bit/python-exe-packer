@@ -14,9 +14,11 @@ from __future__ import annotations
 import importlib.metadata
 import importlib.util
 import os
+import queue as _queue
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 # 支持的图片扩展名（除 ico 外均可自动转换为 ico）
@@ -301,12 +303,27 @@ def _open_rgba(path: Path):
         return img.convert("RGBA")
 
 
+def _to_square_256(img):
+    """等比缩放到 256 内并居中放到 256x256 透明画布（小图放大、大图缩小）。
+    Windows 图标硬性要求方形尺寸，非方形图片必须先放入方形画布，
+    否则生成的 ICO 含 256x144 等非方形尺寸，打包报错或图标不显示。"""
+    from PIL import Image
+    scale = 256 / max(img.size)
+    w = max(1, round(img.width * scale))
+    h = max(1, round(img.height * scale))
+    img = img.resize((w, h), Image.LANCZOS)
+    canvas = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
+    canvas.paste(img, ((256 - w) // 2, (256 - h) // 2), img)
+    return canvas
+
+
 def make_ico(image_paths: list[str | Path], out_path: str | Path,
              sizes: list[tuple[int, int]] | None = None) -> Path:
     """
-    将图片转为多尺寸 ICO：
-      * 单个 .ico  → 原样复制；
-      * 单张图片   → 自动生成 16~256 全套尺寸；
+    将图片转为多尺寸方形 ICO：
+      * 单个真 .ico 且最大尺寸 ≥64 → 原样复制；
+      * 假 .ico（实为图片改名）/ 小尺寸 .ico → 按图片重新生成全套尺寸；
+      * 单张图片   → 等比放入方形透明画布，生成 16~256 全套方形尺寸；
       * 多张图片   → 按顺序把每张图缩放到一个标准尺寸，合成一个多尺寸 ICO
                     （图片数超过尺寸数时循环使用尺寸）。
     返回生成的 ico 路径。所有异常统一抛 ValueError / FileNotFoundError。
@@ -330,15 +347,22 @@ def make_ico(image_paths: list[str | Path], out_path: str | Path,
         raise RuntimeError("缺少 Pillow，无法转换图片，请先安装：pip install pillow") from e
 
     if len(paths) == 1 and paths[0].suffix.lower() == ICO_EXT:
-        shutil.copyfile(paths[0], out)
-        return out
+        try:
+            with Image.open(paths[0]) as im:
+                im.load()
+                is_ico = im.format == "ICO"
+                biggest = max((w for w, h in im.info.get("sizes", [(im.width, im.height)])),
+                              default=0)
+        except Exception as e:  # noqa: BLE001
+            raise ValueError(f"图标文件损坏或不是图片：{e}") from e
+        if is_ico and biggest >= 64:
+            shutil.copyfile(paths[0], out)
+            return out
+        # 假 ICO（可当图片打开）或尺寸过小 → 落到下方统一转换补齐
 
     try:
         if len(paths) == 1:
-            img = _open_rgba(paths[0])
-            # 保证能生成 256 大尺寸：小图先放大
-            if max(img.size) < 256:
-                img = img.resize((256, 256), Image.LANCZOS)
+            img = _to_square_256(_open_rgba(paths[0]))
             img.save(out, format="ICO", sizes=sizes)
         else:
             frames = []
@@ -356,12 +380,26 @@ def make_ico(image_paths: list[str | Path], out_path: str | Path,
     except Exception as e:  # noqa: BLE001  损坏的图片等
         raise ValueError(f"图片转换失败：{e}") from e
 
-    # 自检：确保产物是合法 ICO
+    # 自检：确保产物是合法 ICO 且全部为方形尺寸
     from PIL import Image
     with Image.open(out) as check:
         if check.format != "ICO":
             raise ValueError("生成的文件不是合法 ICO")
+        if any(w != h for w, h in check.info.get("sizes", [])):
+            raise ValueError("生成的 ICO 含非方形尺寸，Windows 无法使用")
     return out
+
+
+def refresh_icon_cache() -> None:
+    """通知 Windows 刷新图标缓存（EXE 图标已嵌入但资源管理器仍显示旧图标时）"""
+    if not IS_WINDOWS:
+        return
+    try:
+        from ctypes import windll
+        # SHCNE_ASSOCCHANGED=0x08000000, SHCNF_IDLIST=0
+        windll.shell32.SHChangeNotify(0x08000000, 0, None, None)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 # ---------------------------------------------------------------- 打包命令
@@ -369,7 +407,16 @@ def build_command(script: str | Path, *, onefile: bool = True,
                   windowed: bool = False, icon: str | Path | None = None,
                   name: str | None = None, distpath: str | Path | None = None,
                   workpath: str | Path | None = None, clean: bool = True,
-                  python: str | None = None) -> list[str]:
+                  python: str | None = None, uac_admin: bool = False,
+                  version_file: str | Path | None = None,
+                  add_data: list[tuple[str, str]] | None = None,
+                  hidden_imports: list[str] | None = None,
+                  excludes: list[str] | None = None,
+                  upx_dir: str | Path | None = None,
+                  noupx: bool = False) -> list[str]:
+    """生成 PyInstaller 命令。
+    uac_admin=True 时加入 --uac-admin：EXE 清单写入 requireAdministrator，
+    双击启动时弹 UAC 提权。其余高级参数供专业版使用。"""
     p = validate_script(script)
     python = python or get_build_python()
     if python is None:
@@ -380,6 +427,8 @@ def build_command(script: str | Path, *, onefile: bool = True,
     cmd.append("--onefile" if onefile else "--onedir")
     if windowed:
         cmd.append("--windowed")
+    if uac_admin:
+        cmd.append("--uac-admin")
     if icon:
         icon = Path(icon)
         if not icon.is_file():
@@ -387,6 +436,25 @@ def build_command(script: str | Path, *, onefile: bool = True,
         if icon.suffix.lower() != ICO_EXT:
             raise ValueError("打包图标必须是 .ico（请先用图片转换）")
         cmd += ["--icon", str(icon)]
+    if version_file:
+        vf = Path(version_file)
+        if not vf.is_file():
+            raise FileNotFoundError(f"版本信息文件不存在：{vf}")
+        cmd += ["--version-file", str(vf)]
+    for src, dest in (add_data or []):
+        if not Path(src).exists():
+            raise FileNotFoundError(f"附加数据不存在：{src}")
+        cmd += ["--add-data", f"{src}{os.pathsep}{dest}"]
+    for mod in (hidden_imports or []):
+        if mod.strip():
+            cmd += ["--hidden-import", mod.strip()]
+    for mod in (excludes or []):
+        if mod.strip():
+            cmd += ["--exclude-module", mod.strip()]
+    if noupx:
+        cmd.append("--noupx")
+    elif upx_dir:
+        cmd += ["--upx-dir", str(upx_dir)]
     if name:
         cmd += ["--name", name]
     if distpath:
@@ -397,8 +465,28 @@ def build_command(script: str | Path, *, onefile: bool = True,
     return cmd
 
 
-def run_build(cmd: list[str], log=print, cwd: str | Path | None = None) -> int:
-    """执行打包命令，实时回传日志行，返回进程退出码（0 为成功）"""
+# ---------------------------------------------------------------- 停止打包
+CANCEL_RETURNCODE = -15  # run_build 被取消时的返回码
+
+
+def kill_process_tree(pid: int) -> None:
+    """终止进程及其全部子进程（PyInstaller 会派生子进程）"""
+    try:
+        if IS_WINDOWS:
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
+                           capture_output=True, timeout=15,
+                           creationflags=_CREATE_NO_WINDOW)
+        else:
+            import signal
+            os.kill(pid, signal.SIGKILL)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def run_build(cmd: list[str], log=print, cwd: str | Path | None = None,
+              cancel_event: threading.Event | None = None) -> int:
+    """执行打包命令，实时回传日志行，返回进程退出码（0 为成功）。
+    cancel_event 被置位时终止整个进程树并返回 CANCEL_RETURNCODE。"""
     log("$ " + " ".join(cmd))
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
     proc = subprocess.Popen(
@@ -406,5 +494,215 @@ def run_build(cmd: list[str], log=print, cwd: str | Path | None = None) -> int:
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         env=env, creationflags=_CREATE_NO_WINDOW,
     )
-    _stream_lines(proc, log)
+    q: _queue.Queue = _queue.Queue()
+
+    def _reader():
+        assert proc.stdout is not None
+        for raw in proc.stdout:
+            q.put(raw)
+        q.put(None)
+
+    th = threading.Thread(target=_reader, daemon=True)
+    th.start()
+    while True:
+        if cancel_event is not None and cancel_event.is_set():
+            kill_process_tree(proc.pid)
+            try:
+                proc.wait(timeout=10)
+            except Exception:  # noqa: BLE001
+                pass
+            if proc.stdout:
+                proc.stdout.close()
+            return CANCEL_RETURNCODE
+        try:
+            item = q.get(timeout=0.2)
+        except _queue.Empty:
+            continue
+        if item is None:
+            break
+        log(_decode_line(item).rstrip())
+    proc.wait()
+    th.join(timeout=2)
+    if proc.stdout:
+        proc.stdout.close()
     return proc.returncode
+
+
+# ---------------------------------------------------------------- 名称清洗
+_INVALID_NAME_CHARS = set('\\/:*?"<>|')
+
+
+def sanitize_exe_name(name: str, fallback: str = "app") -> str:
+    """去除 Windows 文件名非法字符与控制字符；空结果回退 fallback"""
+    cleaned = "".join("_" if (c in _INVALID_NAME_CHARS or ord(c) < 32) else c
+                      for c in name)
+    cleaned = cleaned.strip().strip(".").strip()
+    return cleaned or fallback
+
+
+def dedupe_names(names: list[str]) -> list[str]:
+    """同名（忽略大小写）自动追加 _2/_3… 后缀，避免批量打包互相覆盖"""
+    seen: dict[str, int] = {}
+    out: list[str] = []
+    for n in names:
+        key = n.lower()
+        if key in seen:
+            seen[key] += 1
+            out.append(f"{n}_{seen[key]}")
+        else:
+            seen[key] = 1
+            out.append(n)
+    return out
+
+
+# ---------------------------------------------------------------- 版本信息
+def _version_tuple(version: str) -> tuple[int, int, int, int]:
+    parts: list[int] = []
+    for seg in str(version).split("."):
+        digits = "".join(ch for ch in seg if ch.isdigit())
+        parts.append(int(digits) if digits else 0)
+    parts = (parts + [0, 0, 0, 0])[:4]
+    return tuple(parts)  # type: ignore[return-value]
+
+
+def _esc(s: str) -> str:
+    return str(s).replace("\\", "\\\\").replace("'", "\\'")
+
+
+def write_version_file(out_path: str | Path, *, company: str = "",
+                       product: str = "", version: str = "1.0.0.0",
+                       copyright: str = "", description: str = "") -> Path:
+    """生成 PyInstaller --version-file 所需的版本资源文本（中文 0804 / Unicode）"""
+    vt = _version_tuple(version)
+    vstr = ".".join(str(x) for x in vt)
+    product = product or "app"
+    text = (
+        "VSVersionInfo(\n"
+        "  ffi=FixedFileInfo(\n"
+        f"    filevers={vt},\n"
+        f"    prodvers={vt},\n"
+        "    mask=0x3f, flags=0x0, OS=0x40004, fileType=0x1, subtype=0x0,\n"
+        "    date=(0, 0)),\n"
+        "  kids=[\n"
+        "    StringFileInfo([StringTable('080404b0', [\n"
+        f"      StringStruct('CompanyName', '{_esc(company)}'),\n"
+        f"      StringStruct('FileDescription', '{_esc(description or product)}'),\n"
+        f"      StringStruct('FileVersion', '{vstr}'),\n"
+        f"      StringStruct('InternalName', '{_esc(product)}'),\n"
+        f"      StringStruct('LegalCopyright', '{_esc(copyright)}'),\n"
+        f"      StringStruct('OriginalFilename', '{_esc(product)}.exe'),\n"
+        f"      StringStruct('ProductName', '{_esc(product)}'),\n"
+        f"      StringStruct('ProductVersion', '{vstr}')])]),\n"
+        "    VarFileInfo([VarStruct('Translation', [2052, 1200])])\n"
+        "  ]\n"
+        ")\n"
+    )
+    out = Path(out_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(text, encoding="utf-8")
+    return out
+
+
+# ---------------------------------------------------------------- 依赖分析
+def analyze_imports(script: str | Path) -> dict:
+    """静态分析脚本 import：返回 imports / stdlib / third_party / dynamic / syntax_error。
+    dynamic=True 表示存在 __import__ / importlib.import_module 动态导入，
+    打包时可能需要手动补充隐藏导入。"""
+    import ast
+    p = validate_script(script)
+    result: dict = {"imports": [], "stdlib": [], "third_party": [],
+                    "dynamic": False, "syntax_error": None}
+    try:
+        tree = ast.parse(p.read_text(encoding="utf-8", errors="replace"))
+    except SyntaxError as e:
+        result["syntax_error"] = f"第 {e.lineno} 行：{e.msg}"
+        return result
+    mods: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            mods.update(a.name.split(".")[0] for a in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            if node.level == 0 and node.module:
+                mods.add(node.module.split(".")[0])
+        elif isinstance(node, ast.Call):
+            f = node.func
+            if isinstance(f, ast.Name) and f.id == "__import__":
+                result["dynamic"] = True
+            elif isinstance(f, ast.Attribute) and f.attr in ("import_module", "__import__"):
+                result["dynamic"] = True
+    stdlib = set(getattr(sys, "stdlib_module_names", ()))
+    result["imports"] = sorted(mods)
+    result["stdlib"] = sorted(m for m in mods if m in stdlib)
+    result["third_party"] = sorted(m for m in mods if m not in stdlib)
+    return result
+
+
+# ---------------------------------------------------------------- 打包预检
+def preflight_check(scripts: list[str | Path], dist: str | Path,
+                    icon: str | Path | None = None,
+                    names: list[str] | None = None) -> list[dict]:
+    """打包前预检：脚本存在/语法、输出目录可写、图标合法、重名提示。
+    返回 [{name, ok, detail}]，ok=False 为阻断问题。"""
+    import ast
+    items: list[dict] = []
+    for s in scripts:
+        p = Path(s)
+        label = f"脚本 {p.name}"
+        if not p.is_file():
+            items.append({"name": label, "ok": False, "detail": f"文件不存在：{p}"})
+            continue
+        if p.suffix.lower() not in (".py", ".pyw"):
+            items.append({"name": label, "ok": False, "detail": "不是 .py/.pyw 文件"})
+            continue
+        try:
+            ast.parse(p.read_text(encoding="utf-8", errors="replace"))
+            items.append({"name": label, "ok": True, "detail": "存在，语法检查通过"})
+        except SyntaxError as e:
+            items.append({"name": label, "ok": False,
+                          "detail": f"语法错误 第 {e.lineno} 行：{e.msg}"})
+    d = Path(dist)
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+        probe = d / "_preflight_probe.tmp"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink()
+        items.append({"name": "输出目录", "ok": True, "detail": f"可写：{d}"})
+    except Exception as e:  # noqa: BLE001
+        items.append({"name": "输出目录", "ok": False, "detail": f"不可写：{e}"})
+    if icon:
+        ip = Path(icon)
+        try:
+            if not ip.is_file():
+                raise FileNotFoundError(str(ip))
+            if ip.suffix.lower() == ICO_EXT:
+                from PIL import Image
+                with Image.open(ip) as img:
+                    img.load()
+            elif ip.suffix.lower() in IMAGE_EXTS:
+                from PIL import Image
+                with Image.open(ip) as img:
+                    img.load()
+            else:
+                raise ValueError(f"不支持的图标格式：{ip.suffix}")
+            items.append({"name": "图标", "ok": True, "detail": str(ip)})
+        except Exception as e:  # noqa: BLE001
+            items.append({"name": "图标", "ok": False, "detail": f"图标无效：{e}"})
+    if names:
+        lowered = [n.lower() for n in names]
+        dups = sorted({n for n in lowered if lowered.count(n) > 1})
+        if dups:
+            items.append({"name": "EXE 名称", "ok": True,
+                          "detail": "存在重名，将自动加后缀区分：" + "、".join(dups)})
+    return items
+
+
+# ---------------------------------------------------------------- UPX
+def find_upx() -> str | None:
+    """查找 UPX 可执行文件：PATH 或程序旁 upx 目录；找不到返回 None"""
+    found = shutil.which("upx")
+    if found:
+        return found
+    cand = app_base_dir() / "upx" / ("upx.exe" if IS_WINDOWS else "upx")
+    if cand.is_file():
+        return str(cand)
+    return None

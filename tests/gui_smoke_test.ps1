@@ -3,13 +3,19 @@ param(
     [ValidateSet("light", "dark")][string]$Theme = "light",
     [ValidateSet("zh", "en")][string]$Lang = "zh",
     [string]$Out = "gui_screenshot.png",
-    [ValidateSet("source", "exe")][string]$Target = "source"
+    [ValidateSet("source", "exe")][string]$Target = "source",
+    [ValidateSet("standard", "pro")][string]$Edition = "standard"
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $shot = Join-Path $PSScriptRoot $Out
-$titleZh = "Python 打包 EXE 工具"
-$titleEn = "Python → EXE Packer"
+if ($Edition -eq "pro") {
+    $titleZh = "Python 打包 EXE 工具 · 专业版"
+    $titleEn = "Python → EXE Packer Pro"
+} else {
+    $titleZh = "Python 打包 EXE 工具"
+    $titleEn = "Python → EXE Packer"
+}
 $title = if ($Lang -eq "en") { $titleEn } else { $titleZh }
 
 # 写入主题/语言偏好（程序启动时读取）
@@ -17,13 +23,15 @@ $dark = if ($Theme -eq "dark") { "true" } else { "false" }
 Set-Content -Path (Join-Path $root "packer_config.json") -Value "{`"dark`": $dark, `"lang`": `"$Lang`"}" -Encoding UTF8
 
 if ($Target -eq "exe") {
-    $exe = Join-Path $root "Python打包EXE工具.exe"
+    $exeName = if ($Edition -eq "pro") { "Python打包EXE工具专业版.exe" } else { "Python打包EXE工具.exe" }
+    $exe = Join-Path $root $exeName
     if (-not (Test-Path $exe)) { throw "未找到 $exe" }
     $proc = Start-Process $exe -WorkingDirectory $root -PassThru
 } else {
     $py = Join-Path $root "venv\Scripts\python.exe"
     if (-not (Test-Path $py)) { $py = "python" }
-    $proc = Start-Process $py -ArgumentList "`"$root\exe_packer.py`"" -WorkingDirectory $root -PassThru
+    $srcName = if ($Edition -eq "pro") { "exe_packer_pro.py" } else { "exe_packer.py" }
+    $proc = Start-Process $py -ArgumentList "`"$root\$srcName`"" -WorkingDirectory $root -PassThru
 }
 
 Add-Type -AssemblyName System.Drawing

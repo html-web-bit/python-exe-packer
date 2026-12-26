@@ -5,11 +5,12 @@ Python 打包 EXE 工具（图形界面版，中/英双语，深色模式）
 功能：
   1. 启动即自检环境（Python / pip / tkinter / Pillow / PyInstaller），缺失组件可一键安装；
   2. 打包前再次校验环境，并询问是否使用 ICO 或其他图片作为图标；
-  3. 图标选择使用 Windows 文件资源管理器对话框，支持一次多选图片
-     （ico/png/jpg/jpeg/bmp/gif/webp），可任选其一，也可把多张图片合成一个多尺寸 ICO；
-  4. 运行方式明确可选：前台（显示控制台窗口，默认）/ 后台（无窗口，仅 GUI 程序）；
-  5. 中文 / English 界面切换、深色模式，偏好均持久化；
-  6. 实时打包日志、成功后一键打开输出目录。
+  3. 脚本选择使用 Windows 文件资源管理器对话框，默认支持一次多选（也可只选一个），
+     批量逐个打包，每个脚本各生成一个单文件 EXE；
+  4. 图标只设置一张（ico/png/jpg/jpeg/bmp/gif/webp），统一套用到本次全部被打包程序；
+  5. 运行方式明确可选：前台（显示控制台窗口，默认）/ 后台（无窗口，仅 GUI 程序）；
+  6. 中文 / English 界面切换、深色模式，偏好均持久化；
+  7. 实时打包日志、成功后一键打开输出目录。
 
 运行：python exe_packer.py
 """
@@ -29,13 +30,13 @@ from tkinter.scrolledtext import ScrolledText
 import packer_core as core
 
 ICON_FILETYPES_ZH = [
-    ("图标与图片（可多选）", "*.ico *.png *.jpg *.jpeg *.bmp *.gif *.webp"),
+    ("图标与图片（单选）", "*.ico *.png *.jpg *.jpeg *.bmp *.gif *.webp"),
     ("ICO 图标", "*.ico"),
     ("图片文件", "*.png *.jpg *.jpeg *.bmp *.gif *.webp"),
     ("所有文件", "*.*"),
 ]
 ICON_FILETYPES_EN = [
-    ("Icons & images (multi-select)", "*.ico *.png *.jpg *.jpeg *.bmp *.gif *.webp"),
+    ("Icons & images (single)", "*.ico *.png *.jpg *.jpeg *.bmp *.gif *.webp"),
     ("ICO icon", "*.ico"),
     ("Image files", "*.png *.jpg *.jpeg *.bmp *.gif *.webp"),
     ("All files", "*.*"),
@@ -48,35 +49,44 @@ STRINGS = {
         "env_frame": "① 环境自检", "col_component": "组件", "col_status": "状态", "col_detail": "详情",
         "recheck": "重新检查", "install_missing": "一键安装缺失组件",
         "env_ok": "环境完备，可以打包 ✔", "env_missing": "缺失：", "env_blocked": "存在阻断问题",
-        "opt_frame": "② 打包设置", "script": "Python 脚本：", "browse": "浏览…",
-        "exe_name": "EXE 名称：", "name_hint": "留空=脚本名", "dist": "输出目录：",
-        "onefile": "单文件模式（--onefile）",
+        "opt_frame": "② 打包设置", "script": "Python 脚本（可多选）：", "browse": "浏览…",
+        "exe_name": "EXE 名称：", "name_hint": "留空=脚本名；多选时忽略", "dist": "输出目录：",
         "run_mode": "运行方式：", "run_fg": "前台（显示控制台窗口）", "run_bg": "后台（无窗口）",
         "run_hint": "后台模式无可见窗口，仅适合 GUI 程序",
-        "icon_frame": "③ 程序图标（打包时会询问，也可在此提前选择）",
-        "choose_icon": "选择图标 / 图片（可多选）…", "clear_icon": "清除图标",
-        "merge": "将所选多张图片合成一个多尺寸 ICO",
+        "admin": "以管理员身份运行（启动时弹 UAC 提权）",
+        "stop": "停止", "stopping": "正在停止…", "build_stopped": "已停止 ■",
+        "log_stop_req": "收到停止请求，正在终止打包进程…",
+        "log_skip_stopped": "[{i}/{n}] 已跳过 {name}（停止）",
+        "dlg_build_stopped": "打包已停止。\n已完成 {ok}/{n} 个，输出目录：{dist}",
+        "icon_frame": "③ 程序图标（只设一张，套用到全部脚本；打包时会询问）",
+        "choose_icon": "选择图标 / 图片（单选）…", "clear_icon": "清除图标",
         "no_preview": "无预览", "no_icon": "未选择图标", "preview_fail": "无法预览",
-        "icon_selected": "已选 {n} 张\n{mode}", "mode_merge": "合成多尺寸 ICO", "mode_single": "使用选中这张",
+        "icon_selected": "已选 1 张\n套用到全部脚本",
         "build": "开始打包", "open_dist": "打开输出目录",
         "ready": "就绪", "installing": "正在安装组件…", "building": "打包中…",
-        "build_ok": "打包成功 ✔", "build_fail": "打包失败 ✘",
+        "build_ok": "打包成功 ✔", "build_fail": "打包失败 ✘", "build_partial": "部分成功",
         "log_frame": "打包日志",
-        "dlg_pick_script": "选择要打包的 Python 脚本", "ft_script": "Python 脚本", "ft_all": "所有文件",
+        "dlg_pick_script": "选择要打包的 Python 脚本（按住 Ctrl / Shift 可多选）",
+        "ft_script": "Python 脚本（可多选）", "ft_all": "所有文件",
         "dlg_pick_dist": "选择输出目录",
-        "dlg_pick_icon": "选择图标图片（按住 Ctrl / Shift 可一次选择多张）",
+        "dlg_pick_icon": "选择图标图片（仅一张，套用到全部脚本）",
         "dlg_install_title": "将安装：", "dlg_install_ask": "\n是否继续？",
         "dlg_no_missing": "没有缺失的可安装组件。",
+        "dlg_no_script": "请先选择要打包的 Python 脚本（可多选）。",
         "dlg_install_done": "组件安装完成 ✔", "dlg_install_fail": "组件安装失败，请查看日志。",
         "dlg_icon_ask": "是否为 EXE 设置图标？\n\n"
-                        "“是”＝打开文件资源管理器选择 .ico 或图片\n"
-                        "（支持一次多选 png/jpg/bmp/gif/webp，自动转 ICO）\n"
+                        "“是”＝打开文件资源管理器选择一张 .ico 或图片\n"
+                        "（png/jpg/bmp/gif/webp 自动转 ICO，套用到全部脚本）\n"
                         "“否”＝不使用图标，直接打包",
         "dlg_no_icon": "未选择图片，将不使用图标继续打包。",
         "dlg_env_block": "环境存在问题，无法打包：\n",
         "dlg_missing_ask": "检测到缺失组件：", "dlg_missing_ask2": "\n是否立即自动安装？",
         "dlg_build_ok": "打包成功！\n输出目录：{dist}\n\n点击“打开输出目录”可在资源管理器中查看。",
         "dlg_build_fail": "打包失败，请查看日志排查。",
+        "dlg_build_partial": "部分脚本打包失败，请查看日志排查。\n输出目录：{dist}",
+        "batch_summary": "批量结果：成功 {ok}/{n}",
+        "log_batch": "批量打包：{n} 个脚本，图标统一套用",
+        "log_item": "[{i}/{n}] 打包 {name}",
         "log_ico_made": "已生成多尺寸图标：", "log_ico_use": "使用现有 ICO：", "log_error": "错误：",
         "env_names": {"tkinter（图形界面）": "tkinter（图形界面）",
                       "Pillow（图片转 ICO）": "Pillow（图片转 ICO）",
@@ -90,37 +100,45 @@ STRINGS = {
         "col_detail": "Details",
         "recheck": "Re-check", "install_missing": "Install missing components",
         "env_ok": "Environment ready ✔", "env_missing": "Missing: ", "env_blocked": "Blocking problems",
-        "opt_frame": "② Build settings", "script": "Python script:", "browse": "Browse…",
-        "exe_name": "EXE name:", "name_hint": "blank = script name", "dist": "Output folder:",
-        "onefile": "Single file (--onefile)",
+        "opt_frame": "② Build settings", "script": "Python scripts (multi):", "browse": "Browse…",
+        "exe_name": "EXE name:", "name_hint": "blank=script name; ignored for batch",
+        "dist": "Output folder:",
         "run_mode": "Run mode:", "run_fg": "Foreground (console window)", "run_bg": "Background (no window)",
         "run_hint": "Background mode has no visible window; GUI apps only",
-        "icon_frame": "③ App icon (asked at build time, or pick here in advance)",
-        "choose_icon": "Choose icon / images (multi-select)…", "clear_icon": "Clear icon",
-        "merge": "Merge selected images into one multi-size ICO",
+        "admin": "Run as administrator (UAC prompt at startup)",
+        "stop": "Stop", "stopping": "Stopping…", "build_stopped": "Stopped ■",
+        "log_stop_req": "Stop requested, terminating build process…",
+        "log_skip_stopped": "[{i}/{n}] skipped {name} (stopped)",
+        "dlg_build_stopped": "Build stopped.\nCompleted {ok}/{n}, output: {dist}",
+        "icon_frame": "③ App icon (one icon for all scripts; asked at build time)",
+        "choose_icon": "Choose icon / image (single)…", "clear_icon": "Clear icon",
         "no_preview": "No preview", "no_icon": "No icon selected", "preview_fail": "Cannot preview",
-        "icon_selected": "{n} selected\n{mode}", "mode_merge": "merge into multi-size ICO",
-        "mode_single": "use the selected one",
+        "icon_selected": "1 icon selected\napplied to all scripts",
         "build": "Start building", "open_dist": "Open output folder",
         "ready": "Ready", "installing": "Installing components…", "building": "Building…",
-        "build_ok": "Build succeeded ✔", "build_fail": "Build failed ✘",
+        "build_ok": "Build succeeded ✔", "build_fail": "Build failed ✘", "build_partial": "Partially succeeded",
         "log_frame": "Build log",
-        "dlg_pick_script": "Select the Python script to package", "ft_script": "Python script",
-        "ft_all": "All files",
+        "dlg_pick_script": "Select Python scripts to package (hold Ctrl / Shift to multi-select)",
+        "ft_script": "Python scripts (multi)", "ft_all": "All files",
         "dlg_pick_dist": "Select output folder",
-        "dlg_pick_icon": "Select icon images (hold Ctrl / Shift to multi-select)",
+        "dlg_pick_icon": "Select one icon image (applied to all scripts)",
         "dlg_install_title": "Will install: ", "dlg_install_ask": "\nContinue?",
         "dlg_no_missing": "No missing installable components.",
+        "dlg_no_script": "Please select Python script(s) to package first (multi-select allowed).",
         "dlg_install_done": "Components installed ✔", "dlg_install_fail": "Install failed, see log.",
-        "dlg_icon_ask": "Set an icon for the EXE?\n\n"
-                        "Yes = open File Explorer to pick .ico or images\n"
-                        "(multi-select png/jpg/bmp/gif/webp, auto-converted to ICO)\n"
+        "dlg_icon_ask": "Set an icon for the EXEs?\n\n"
+                        "Yes = open File Explorer to pick ONE .ico or image\n"
+                        "(png/jpg/bmp/gif/webp auto-converted to ICO, applied to all scripts)\n"
                         "No = build without icon",
         "dlg_no_icon": "No image selected; building without icon.",
         "dlg_env_block": "Environment problems, cannot build:\n",
         "dlg_missing_ask": "Missing components: ", "dlg_missing_ask2": "\nInstall them now?",
         "dlg_build_ok": "Build succeeded!\nOutput: {dist}\n\nClick “Open output folder” to view it in Explorer.",
         "dlg_build_fail": "Build failed, check the log.",
+        "dlg_build_partial": "Some scripts failed to build; check the log.\nOutput: {dist}",
+        "batch_summary": "Batch result: {ok}/{n} succeeded",
+        "log_batch": "Batch build: {n} scripts, one shared icon",
+        "log_item": "[{i}/{n}] building {name}",
         "log_ico_made": "Multi-size icon generated: ", "log_ico_use": "Using existing ICO: ",
         "log_error": "Error: ",
         "env_names": {"tkinter（图形界面）": "tkinter (GUI)",
@@ -197,6 +215,11 @@ def _set_window_icon(root: tk.Tk):
         pass
 
 
+def parse_scripts(text: str) -> list[str]:
+    """脚本输入框支持分号分隔的多路径（浏览多选时自动写入）"""
+    return [s.strip() for s in text.split(";") if s.strip()]
+
+
 class PackerApp:
     def __init__(self, root: tk.Tk):
         self.root = root
@@ -208,6 +231,7 @@ class PackerApp:
         self.preview_photo = None
         self.msg_queue: queue.Queue = queue.Queue()
         self.building = False
+        self.cancel_event = threading.Event()
         self.last_dist: Path | None = None
         self.palette = PALETTES["light"]
         prefs = _load_prefs()
@@ -253,15 +277,15 @@ class PackerApp:
         self.browse_script_btn.config(text=t("browse"))
         self.browse_dist_btn.config(text=t("browse"))
         self.name_hint.config(text=t("name_hint"))
-        self.onefile_check.config(text=t("onefile"))
         self.run_label.config(text=t("run_mode"))
         self.run_combo.config(values=[t("run_fg"), t("run_bg")])
         self.run_combo.current(1 if self.windowed_var.get() else 0)
         self.run_hint.config(text=t("run_hint"))
+        self.admin_check.config(text=t("admin"))
+        self.stop_btn.config(text=t("stop"))
         self.icon_frame.config(text=t("icon_frame"))
         self.choose_icon_btn.config(text=t("choose_icon"))
         self.clear_icon_btn.config(text=t("clear_icon"))
-        self.merge_check.config(text=t("merge"))
         if not self.preview_photo:
             self.preview_label.config(text=t("no_preview"))
         self.build_btn.config(text=t("build"))
@@ -277,6 +301,7 @@ class PackerApp:
         pad = {"padx": 8, "pady": 4}
         main = ttk.Frame(self.root)
         main.pack(fill="both", expand=True, padx=10, pady=8)
+        self.main_frame = main
 
         top = ttk.Frame(main)
         top.pack(fill="x", pady=(0, 4))
@@ -314,7 +339,8 @@ class PackerApp:
         self.script_label = ttk.Label(self.opt_frame)
         self.script_label.grid(row=0, column=0, sticky="e", padx=6, pady=4)
         self.script_var = tk.StringVar()
-        ttk.Entry(self.opt_frame, textvariable=self.script_var).grid(row=0, column=1, sticky="ew", pady=4)
+        self.script_entry = ttk.Entry(self.opt_frame, textvariable=self.script_var)
+        self.script_entry.grid(row=0, column=1, sticky="ew", pady=4)
         self.browse_script_btn = ttk.Button(self.opt_frame, command=self.browse_script)
         self.browse_script_btn.grid(row=0, column=2, padx=6)
         self.name_label = ttk.Label(self.opt_frame)
@@ -332,17 +358,18 @@ class PackerApp:
 
         flags = ttk.Frame(self.opt_frame)
         flags.grid(row=3, column=0, columnspan=3, sticky="w", padx=6, pady=4)
-        self.onefile_var = tk.BooleanVar(value=True)
+        self.flags_frame = flags
         self.windowed_var = tk.BooleanVar(value=False)  # False = 前台运行（默认）
-        self.onefile_check = ttk.Checkbutton(flags, variable=self.onefile_var)
-        self.onefile_check.pack(side="left")
         self.run_label = ttk.Label(flags)
-        self.run_label.pack(side="left", padx=(16, 4))
+        self.run_label.pack(side="left", padx=(0, 4))
         self.run_combo = ttk.Combobox(flags, state="readonly", width=26)
         self.run_combo.pack(side="left")
         self.run_combo.bind("<<ComboboxSelected>>", self._run_mode_changed)
         self.run_hint = ttk.Label(flags, foreground="#888")
         self.run_hint.pack(side="left", padx=8)
+        self.admin_var = tk.BooleanVar(value=False)  # 默认不请求管理员权限
+        self.admin_check = ttk.Checkbutton(flags, variable=self.admin_var)
+        self.admin_check.pack(side="left", padx=(12, 0))
 
         self.icon_frame = ttk.LabelFrame(main)
         self.icon_frame.pack(fill="x", **pad)
@@ -352,9 +379,6 @@ class PackerApp:
         self.choose_icon_btn.pack(side="left")
         self.clear_icon_btn = ttk.Button(icon_btns, command=self.clear_icon)
         self.clear_icon_btn.pack(side="left", padx=8)
-        self.merge_var = tk.BooleanVar(value=False)
-        self.merge_check = ttk.Checkbutton(icon_btns, variable=self.merge_var)
-        self.merge_check.pack(side="left", padx=8)
         icon_body = ttk.Frame(self.icon_frame)
         icon_body.pack(fill="x", padx=6, pady=(0, 6))
         self.icon_list = tk.Listbox(icon_body, height=4, exportselection=False)
@@ -369,8 +393,11 @@ class PackerApp:
 
         act = ttk.Frame(main)
         act.pack(fill="x", **pad)
+        self.act_frame = act
         self.build_btn = ttk.Button(act, command=self.start_build)
         self.build_btn.pack(side="left")
+        self.stop_btn = ttk.Button(act, command=self.stop_build, state="disabled")
+        self.stop_btn.pack(side="left", padx=8)
         self.open_btn = ttk.Button(act, command=self.open_dist, state="disabled")
         self.open_btn.pack(side="left", padx=8)
         self.progress = ttk.Progressbar(act, mode="determinate", value=0, length=220)
@@ -486,13 +513,13 @@ class PackerApp:
 
     # ------------------------------------------------------------ 文件选择
     def browse_script(self):
-        path = filedialog.askopenfilename(
+        paths = filedialog.askopenfilenames(
             parent=self.root, title=self.tr("dlg_pick_script"),
             filetypes=[(self.tr("ft_script"), "*.py *.pyw"), (self.tr("ft_all"), "*.*")])
-        if path:
-            self.script_var.set(path)
-            if not self.name_var.get():
-                self.name_var.set(Path(path).stem)
+        if paths:
+            self.script_var.set("; ".join(paths))
+            if not self.name_var.get() and len(paths) == 1:
+                self.name_var.set(Path(paths[0]).stem)
 
     def browse_dist(self):
         path = filedialog.askdirectory(parent=self.root, title=self.tr("dlg_pick_dist"))
@@ -500,26 +527,22 @@ class PackerApp:
             self.dist_var.set(path)
 
     def choose_images(self) -> bool:
-        paths = filedialog.askopenfilenames(
+        path = filedialog.askopenfilename(
             parent=self.root, title=self.tr("dlg_pick_icon"),
             filetypes=ICON_FILETYPES_ZH if self.lang == "zh" else ICON_FILETYPES_EN)
-        if not paths:
+        if not path:
             return False
-        self.selected_images = list(paths)
+        self.selected_images = [path]
         self.icon_path = None
         self.icon_list.delete(0, "end")
-        for p in self.selected_images:
-            self.icon_list.insert("end", p)
+        self.icon_list.insert("end", path)
         self.icon_list.selection_set(0)
-        if len(self.selected_images) > 1:
-            self.merge_var.set(True)
         self.update_preview()
         return True
 
     def clear_icon(self):
         self.selected_images = []
         self.icon_path = None
-        self.merge_var.set(False)
         self.icon_list.delete(0, "end")
         self.preview_photo = None
         self.preview_label.config(image="", text=self.tr("no_preview"))
@@ -540,9 +563,7 @@ class PackerApp:
             self.preview_label.config(image=self.preview_photo, text="")
         except Exception:  # noqa: BLE001
             self.preview_label.config(image="", text=self.tr("preview_fail"))
-        n = len(self.selected_images)
-        mode = self.tr("mode_merge") if (self.merge_var.get() and n > 1) else self.tr("mode_single")
-        self.icon_status.config(text=self.tr("icon_selected", n=n, mode=mode))
+        self.icon_status.config(text=self.tr("icon_selected"))
 
     def open_dist(self):
         if self.last_dist and self.last_dist.is_dir():
@@ -552,9 +573,13 @@ class PackerApp:
     def start_build(self):
         if self.building:
             return
-        script = self.script_var.get().strip()
+        scripts = parse_scripts(self.script_var.get())
+        if not scripts:
+            messagebox.showerror(self.tr("app_title"), self.tr("dlg_no_script"))
+            return
         try:
-            core.validate_script(script)
+            for s in scripts:
+                core.validate_script(s)
         except Exception as e:  # noqa: BLE001
             messagebox.showerror(self.tr("app_title"), str(e))
             return
@@ -583,14 +608,13 @@ class PackerApp:
                     use_icon = True
 
         dist = Path(self.dist_var.get().strip() or (core.app_base_dir() / "dist"))
-        name = self.name_var.get().strip() or Path(script).stem
-        merge = self.merge_var.get() and len(self.selected_images) > 1
-        sel = self.icon_list.curselection()
-        chosen = self.selected_images[sel[0]] if (sel and not merge) else None
-        images = list(self.selected_images) if merge else ([chosen] if chosen else [])
-        onefile = self.onefile_var.get()
+        custom = self.name_var.get().strip()
+        names = [custom if (custom and len(scripts) == 1) else Path(s).stem for s in scripts]
+        image = self.selected_images[0] if (use_icon and self.selected_images) else None
         windowed = self.windowed_var.get()
+        uac_admin = self.admin_var.get()
 
+        self.cancel_event.clear()
         self._set_busy(True, self.tr("building"))
         self.log_text.config(state="normal")
         self.log_text.delete("1.0", "end")
@@ -599,28 +623,53 @@ class PackerApp:
         def worker():
             try:
                 if missing and not core.install_packages(missing, log=self._log_async):
-                    self.msg_queue.put(("build_done", (1, dist)))
+                    self.msg_queue.put(("build_done", (0, len(scripts), dist, False)))
                     return
                 icon = None
-                if use_icon and images:
-                    if len(images) == 1 and Path(images[0]).suffix.lower() == ".ico":
-                        icon = Path(images[0])
+                if image:
+                    if Path(image).suffix.lower() == ".ico":
+                        icon = Path(image)
                         self._log_async(self.tr("log_ico_use") + str(icon))
                     else:
                         icon_dir = dist / "_icon_cache"
-                        icon = core.make_ico(images, icon_dir / f"{name}.ico")
+                        icon = core.make_ico([image], icon_dir / "shared_icon.ico")
                         self._log_async(self.tr("log_ico_made") + str(icon))
-                cmd = core.build_command(
-                    script, onefile=onefile, windowed=windowed,
-                    icon=icon, name=name,
-                    distpath=dist, workpath=dist / "_build_tmp")
-                code = core.run_build(cmd, log=self._log_async)
-                self.msg_queue.put(("build_done", (code, dist)))
+                if len(scripts) > 1:
+                    self._log_async(self.tr("log_batch", n=len(scripts)))
+                ok = 0
+                for i, (s, nm) in enumerate(zip(scripts, names), 1):
+                    if self.cancel_event.is_set():
+                        self._log_async(self.tr("log_skip_stopped",
+                                                i=i, n=len(scripts), name=nm))
+                        continue
+                    self._log_async(self.tr("log_item", i=i, n=len(scripts), name=nm))
+                    cmd = core.build_command(
+                        s, onefile=True, windowed=windowed, uac_admin=uac_admin,
+                        icon=icon, name=nm,
+                        distpath=dist, workpath=dist / "_build_tmp")
+                    code = core.run_build(cmd, log=self._log_async,
+                                          cancel_event=self.cancel_event)
+                    ok += 1 if code == 0 else 0
+                self._log_async(self.tr("batch_summary", ok=ok, n=len(scripts)))
+                if icon and ok > 0:
+                    core.refresh_icon_cache()
+                self.msg_queue.put(("build_done",
+                                    (ok, len(scripts), dist, self.cancel_event.is_set())))
             except Exception as e:  # noqa: BLE001
                 self._log_async(self.tr("log_error") + str(e))
-                self.msg_queue.put(("build_done", (1, dist)))
+                self.msg_queue.put(("build_done",
+                                    (0, len(scripts), dist, self.cancel_event.is_set())))
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def stop_build(self):
+        """请求停止：终止当前打包进程树，剩余脚本全部跳过"""
+        if not self.building or self.cancel_event.is_set():
+            return
+        self.cancel_event.set()
+        self.status_var.set(self.tr("stopping"))
+        self.stop_btn.config(state="disabled")
+        self._log_async(self.tr("log_stop_req"))
 
     # ------------------------------------------------------------ 线程安全 UI
     def _log_async(self, line: str):
@@ -630,38 +679,52 @@ class PackerApp:
         try:
             while True:
                 kind, payload = self.msg_queue.get_nowait()
-                if kind == "log":
-                    payload = core.fix_mojibake(payload)
-                    self.log_text.config(state="normal")
-                    self.log_text.insert("end", payload + "\n")
-                    self.log_text.see("end")
-                    self.log_text.config(state="disabled")
-                elif kind == "env_done":
-                    self._set_busy(False, self.tr("ready"))
-                    self.refresh_env()
-                    messagebox.showinfo(self.tr("app_title"),
-                                        self.tr("dlg_install_done") if payload
-                                        else self.tr("dlg_install_fail"))
-                elif kind == "build_done":
-                    code, dist = payload
-                    self._set_busy(False, self.tr("ready"))
-                    self.last_dist = dist
-                    if code == 0:
-                        self.open_btn.config(state="normal")
-                        self.status_var.set(self.tr("build_ok"))
-                        messagebox.showinfo(self.tr("app_title"),
-                                            self.tr("dlg_build_ok", dist=dist))
-                    else:
-                        self.status_var.set(self.tr("build_fail"))
-                        messagebox.showerror(self.tr("app_title"), self.tr("dlg_build_fail"))
+                self._handle_msg(kind, payload)
         except queue.Empty:
             pass
         self.root.after(100, self._poll_queue)
+
+    def _handle_msg(self, kind: str, payload):
+        if kind == "log":
+            payload = core.fix_mojibake(payload)
+            self.log_text.config(state="normal")
+            self.log_text.insert("end", payload + "\n")
+            self.log_text.see("end")
+            self.log_text.config(state="disabled")
+        elif kind == "env_done":
+            self._set_busy(False, self.tr("ready"))
+            self.refresh_env()
+            messagebox.showinfo(self.tr("app_title"),
+                                self.tr("dlg_install_done") if payload
+                                else self.tr("dlg_install_fail"))
+        elif kind == "build_done":
+            ok, total, dist, cancelled = payload
+            self._set_busy(False, self.tr("ready"))
+            self.last_dist = dist
+            if ok > 0:
+                self.open_btn.config(state="normal")
+            if cancelled:
+                self.status_var.set(self.tr("build_stopped"))
+                messagebox.showinfo(self.tr("app_title"),
+                                    self.tr("dlg_build_stopped",
+                                            ok=ok, n=total, dist=dist))
+            elif ok == total:
+                self.status_var.set(self.tr("build_ok"))
+                messagebox.showinfo(self.tr("app_title"),
+                                    self.tr("dlg_build_ok", dist=dist))
+            elif ok > 0:
+                self.status_var.set(self.tr("build_partial"))
+                messagebox.showwarning(self.tr("app_title"),
+                                       self.tr("dlg_build_partial", dist=dist))
+            else:
+                self.status_var.set(self.tr("build_fail"))
+                messagebox.showerror(self.tr("app_title"), self.tr("dlg_build_fail"))
 
     def _set_busy(self, busy: bool, status: str):
         self.building = busy
         self.status_var.set(status)
         self.build_btn.config(state="disabled" if busy else "normal")
+        self.stop_btn.config(state="normal" if busy else "disabled")
         if busy:
             self.progress.config(mode="indeterminate")
             self.progress.start(12)
