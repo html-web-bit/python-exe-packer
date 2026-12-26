@@ -1,6 +1,7 @@
 # 虚拟环境与构建产物
 venv/
 build_tool/
+build_tool_pro/
 dist/
 _build_tmp/
 _icon_cache/
@@ -10,7 +11,13 @@ __pycache__/
 
 # 本机偏好与成品 EXE（用构建命令重新生成）
 packer_config.json
-Python打包EXE工具.exe
+packer_pro_config.json
+*.exe
+
+# 测试截图与临时诊断脚本
+tests/*.png
+tests/_*.py
+tests/_*.png
 
 # 临时/复现目录
 repro/
